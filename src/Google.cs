@@ -289,6 +289,8 @@ namespace TodayCalendar
     sealed class CalEvent
     {
         public string Title, Link, Account, Calendar, Uid;
+        /// <summary>Links found in the event (video call, location, description); never null.</summary>
+        public List<EventLink> Links = new List<EventLink>();
         public DateTime Start, End;   // local time; for all-day events, midnight to midnight
         public bool AllDay;
     }
@@ -347,7 +349,8 @@ namespace TodayCalendar
                 + "?singleEvents=true&orderBy=startTime&maxResults=250"
                 + "&timeMin=" + Uri.EscapeDataString(Rfc3339(start))
                 + "&timeMax=" + Uri.EscapeDataString(Rfc3339(end))
-                + "&fields=" + Uri.EscapeDataString("items(status,summary,start,end,htmlLink,iCalUID,eventType,attendees(self,responseStatus))");
+                + "&fields=" + Uri.EscapeDataString("items(status,summary,description,location,start,end,htmlLink,hangoutLink,"
+                    + "conferenceData(entryPoints(entryPointType,uri)),iCalUID,eventType,attendees(self,responseStatus))");
             Dictionary<string, object> evs;
             try { evs = Json.Parse(Get(token, q)); }
             catch (WebException ex)
@@ -378,7 +381,8 @@ namespace TodayCalendar
                         Link = Json.Str(e, "htmlLink"),
                         Uid = Json.Str(e, "iCalUID"),
                         Account = account,
-                        Calendar = calName
+                        Calendar = calName,
+                        Links = EventLinks.Find(VideoLink(e), Json.Str(e, "location"), Json.Str(e, "description"))
                     };
                     var s = Json.Obj(e, "start"); var en = Json.Obj(e, "end");
                     if (s == null || en == null) continue;
@@ -397,6 +401,16 @@ namespace TodayCalendar
                 }
             }
             return list;
+        }
+
+        /// <summary>The event's video call: Meet's hangoutLink, or the video entry point another provider added.</summary>
+        static string VideoLink(Dictionary<string, object> e)
+        {
+            var meet = Json.Str(e, "hangoutLink");
+            if (meet != null) return meet;
+            foreach (Dictionary<string, object> ep in Json.Arr(Json.Obj(e, "conferenceData"), "entryPoints"))
+                if (Json.Str(ep, "entryPointType") == "video") return Json.Str(ep, "uri");
+            return null;
         }
 
         static bool Declined(Dictionary<string, object> e)

@@ -16,6 +16,10 @@ Built on [BWUI](https://github.com/byeonggwan/bwui), a small design system for W
 - All-day events first, then by time. Finished events are dimmed, the current one is bold with its end time, and the next one says how soon it starts.
 - **›** looks ahead a day at a time, with *Tomorrow* / *In 3 days* under the date; **⌂** comes back to today. Left alone for a minute, it goes back to today by itself. Tomorrow is fetched together with today, so the first › shows it at once.
 - The header stays put; the card grows or shrinks downward as the day's events change.
+- Links in an event (its video call, location and description) get a chip at the end of the row: one link opens directly (**PR #42**, **AICMS-818**, **Join**), several open a short list. A video call's **Join** stands out from 10 minutes before. Clicking the row itself still opens the event in Google Calendar; right-clicking it lists its links too.
+- Long titles are shortened on the row; the full title is in the tooltip.
+  - Issue keys come out: `[AICMS-818]`, `(#123)`, `AICMS-818 /` at either end, and any key the event links to.
+  - So do bracket tags that most events of the same calendar carry, since they name the calendar rather than the event. On a deploy calendar, `[완료] [배포작업] PTTLIW-6473 - [배포][수원대] LX 업데이트` becomes `[완료] [수원대] LX 업데이트`. Tags that differ between events, like status or customer, stay.
 - With more than one account, a colored dot marks which account each event is from. An event on two calendars or accounts is shown once.
 - Leaves out cancelled events, events you declined, and working-location entries.
 - Read-only access. Each account's sign-in is stored encrypted for your Windows user (DPAPI); nothing is sent anywhere except Google.
@@ -62,6 +66,7 @@ A build without `oauth-client.json` asks for a client file instead (right-click 
 
 | Item | Does |
 |---|---|
+| *(right-clicking an event)* the event's links, Open event in Google Calendar | Listed above the usual items |
 | Open Google Calendar | Today's day view, in the first account |
 | Add Google account | Signs in another account in the browser (also re-signs an existing one) |
 | Remove account: … | Forgets the account here and revokes the widget's access at Google |

@@ -83,6 +83,12 @@ namespace TodayCalendar
         // Another day goes back to today once it has been left alone this long (an always-on widget
         // shouldn't keep showing tomorrow as if it were today).
         static readonly TimeSpan ReturnToToday = TimeSpan.FromMinutes(1);
+        const string LinkGlyph = "", VideoGlyph = "";
+        // A video call's chip stands out from this long before the start until the end.
+        static readonly TimeSpan JoinAhead = TimeSpan.FromMinutes(10);
+
+        /// <summary>The event that was right-clicked, for the menu being opened.</summary>
+        CalEvent menuEvent;
         const string HomeGlyph = "";
 
         /// <summary>One day's events and fetch state.</summary>
@@ -119,6 +125,8 @@ namespace TodayCalendar
         {
             // The list grows and shrinks with the day's events: keep the header in place and let the bottom move.
             AnchorBottom = false;
+            // Right-clicking an event adds its links to the menu; anywhere else, the plain menu.
+            PreviewMouseRightButtonDown += (s, a) => menuEvent = null;
             var dir = Bwui.App.DataDir(Id);
             accountsPath = System.IO.Path.Combine(dir, "accounts.json");
             clientPath = System.IO.Path.Combine(dir, "oauth-client.json");
@@ -193,6 +201,18 @@ namespace TodayCalendar
 
         protected override void AddMenuItems(ContextMenu menu)
         {
+            var ev = menuEvent;
+            menuEvent = null;
+            if (ev != null)
+            {
+                foreach (var l in ev.Links)
+                {
+                    var link = l;
+                    menu.Items.Add(Item(LinkTitle(link), () => Open(link.Url)));
+                }
+                menu.Items.Add(Item(Bwui.Text.T("구글 캘린더에서 일정 열기", "Open event in Google Calendar"), () => OpenEvent(ev)));
+                menu.Items.Add(new Separator());
+            }
             menu.Items.Add(Item(Bwui.Text.T("구글 캘린더 열기", "Open Google Calendar"), OpenDay));
             menu.Items.Add(new Separator());
             menu.Items.Add(Item(Bwui.Text.T("구글 계정 추가", "Add Google account"), AddAccount));
@@ -327,6 +347,7 @@ namespace TodayCalendar
                 var second = Merge(all.FindAll(e => Overlaps(e, day.AddDays(1))));
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
+                    EventTitles.Learn(all);
                     Store(dd, first, err);
                     Store(next, second, err);
                     Render();
@@ -385,6 +406,70 @@ namespace TodayCalendar
         static void Open(string url)
         {
             try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+        }
+
+        /// <summary>"AICMS-818 · xinics.atlassian.net": the chip's label, and where it goes when that isn't obvious.</summary>
+        static string LinkTitle(EventLink l)
+        {
+            return l.Label == l.Host.Split('.')[0] ? l.Host : l.Label + " · " + l.Host;
+        }
+
+        /// <summary>
+        /// The chip at the end of an event row: one link opens directly ("PR #42", "Join"); several open a
+        /// short list. Clicking the row itself still opens the event in Google Calendar.
+        /// </summary>
+        FrameworkElement LinkChip(Palette p, Color accent, CalEvent e, bool joinNow, bool past)
+        {
+            var links = e.Links;
+            bool one = links.Count == 1;
+            var first = links[0];
+            bool meeting = one && first.Kind == LinkKind.Meeting;
+            bool loud = meeting && joinNow;
+            var fg = loud ? accent : p.TextSecondary;
+
+            var content = new StackPanel { Orientation = Orientation.Horizontal };
+            var glyph = Ui.Glyph(meeting ? VideoGlyph : LinkGlyph, 12, fg);
+            glyph.VerticalAlignment = VerticalAlignment.Center;
+            content.Children.Add(glyph);
+            var label = Ui.Text(one ? first.Label : links.Count.ToString(CultureInfo.InvariantCulture), TextStyle.Caption, fg);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            label.TextTrimming = TextTrimming.CharacterEllipsis;
+            label.MaxWidth = 76;
+            label.Margin = new Thickness(Tokens.Space1, 0, 0, 0);
+            if (loud) label.FontWeight = FontWeights.SemiBold;
+            content.Children.Add(label);
+
+            string name = one ? LinkTitle(first) : Bwui.Text.T("링크 " + links.Count + "개", links.Count + " links");
+            var chip = new Border
+            {
+                Height = 22, Padding = new Thickness(Tokens.Space2, 0, Tokens.Space2, 0),
+                CornerRadius = new CornerRadius(11), Margin = new Thickness(Tokens.Space2, 0, 0, 0),
+                Background = Ui.Br(p.SurfaceSubtle), Cursor = System.Windows.Input.Cursors.Hand,
+                VerticalAlignment = VerticalAlignment.Center, Child = content,
+                ToolTip = one ? first.Url : name, Opacity = past ? 0.6 : 1
+            };
+            if (p.IsHighContrast) { chip.BorderBrush = Ui.Br(p.Border); chip.BorderThickness = new Thickness(1); }
+            System.Windows.Automation.AutomationProperties.SetName(chip, name);
+            chip.MouseEnter += (s, a) => chip.Background = Ui.Br(p.SurfaceHover);
+            chip.MouseLeave += (s, a) => chip.Background = Ui.Br(p.SurfaceSubtle);
+            // Handled, so the row underneath doesn't open the event too.
+            chip.MouseLeftButtonDown += (s, a) => a.Handled = true;
+            chip.MouseLeftButtonUp += (s, a) =>
+            {
+                a.Handled = true;
+                if (one) { Open(first.Url); return; }
+                var m = new ContextMenu();
+                m.Resources.MergedDictionaries.Add(Theme.Resources);
+                foreach (var l in links)
+                {
+                    var link = l;
+                    m.Items.Add(Item(LinkTitle(link), () => Open(link.Url)));
+                }
+                m.PlacementTarget = chip;
+                m.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+                m.IsOpen = true;
+            };
+            return chip;
         }
 
         // ---------- rendering ----------
@@ -488,6 +573,7 @@ namespace TodayCalendar
         {
             // "Finished", "now" and "next" only make sense for today; on a later day everything is ahead.
             var now = ViewingToday ? Now : DateTime.MinValue;
+            EventTitles.Learn(events);
             var shown = new List<CalEvent>(events);
             // Too many for the size: what's still ahead matters most. Drop finished events first, then
             // all-day ones from the bottom up, then the latest timed ones; one row links to the full day.
@@ -529,6 +615,7 @@ namespace TodayCalendar
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             var time = Ui.Text(e.AllDay ? Bwui.Text.T("종일", "All day") : e.Start.ToString("HH:mm"), TextStyle.Caption,
                 current ? accent : past ? p.TextTertiary : p.TextSecondary);
@@ -548,7 +635,7 @@ namespace TodayCalendar
                 g.Children.Add(dot);
             }
 
-            var title = Ui.Text(e.Title, TextStyle.Body, main);
+            var title = Ui.Text(EventTitles.Short(e.Title, e.Links, EventTitles.SharedTags(e)), TextStyle.Body, main);
             title.TextTrimming = TextTrimming.CharacterEllipsis;
             title.VerticalAlignment = VerticalAlignment.Center;
             title.ToolTip = e.Title + (e.Calendar != null ? "\n" + e.Calendar : "") + "\n" + e.Account;
@@ -572,9 +659,18 @@ namespace TodayCalendar
                 g.Children.Add(st);
             }
 
+            if (e.Links.Count > 0)
+            {
+                bool joinNow = !e.AllDay && now != DateTime.MinValue && e.Start - JoinAhead <= now && now < e.End;
+                var chip = LinkChip(p, accent, e, joinNow, past);
+                Grid.SetColumn(chip, 4);
+                g.Children.Add(chip);
+            }
+
             string when = e.AllDay ? Bwui.Text.T("종일", "All day") : e.Start.ToString("HH:mm") + "–" + e.End.ToString("HH:mm");
             string name = when + ", " + e.Title + (current ? Bwui.Text.T(", 진행 중", ", now") : "") + ", " + e.Account;
             var row = Ui.ListRow(g, RowHeight, name, () => OpenEvent(e));
+            row.MouseRightButtonDown += (s, a) => menuEvent = e;
             row.MouseEnter += (s, a) => Ticker.Start(title, titleBox);
             row.MouseLeave += (s, a) => Ticker.Stop(title);
             return row;
@@ -632,13 +728,21 @@ namespace TodayCalendar
             {
                 Title = t, Account = acc, Start = today.AddHours(h1).AddMinutes(m1), End = today.AddHours(h2).AddMinutes(m2)
             };
+            Func<CalEvent, string, string, CalEvent> links = (e, video, description) =>
+            {
+                e.Links = EventLinks.Find(video, null, description);
+                return e;
+            };
             View.Events = Merge(new List<CalEvent>
             {
                 new CalEvent { Title = Bwui.Text.T("재택 근무", "Working from home"), Account = work, AllDay = true, Start = today, End = today.AddDays(1) },
                 ev(Bwui.Text.T("주간 스탠드업", "Weekly stand-up"), 9, 30, 10, 0, work),
-                ev(Bwui.Text.T("배포 계획 리뷰", "Release plan review"), 10, 30, 11, 30, work),
+                links(ev(Bwui.Text.T("배포 계획 리뷰", "Release plan review"), 10, 30, 11, 30, work), "https://meet.google.com/abc-defg-hij", null),
                 ev(Bwui.Text.T("점심 · 팀 회식", "Team lunch"), 12, 0, 13, 0, work),
-                ev(Bwui.Text.T("고객사 미팅", "Customer call"), 14, 0, 15, 0, work),
+                links(ev(Bwui.Text.T("[OPS-128] 운영 배포 v2.4", "[OPS-128] Production deploy v2.4"), 13, 30, 14, 0, work), null,
+                    "<a href=\"https://company.atlassian.net/browse/OPS-128\">OPS-128</a><br>https://github.com/company/web/pull/412"),
+                links(ev(Bwui.Text.T("고객사 미팅", "Customer call"), 14, 0, 15, 0, work), null,
+                    "Agenda: https://company.atlassian.net/wiki/spaces/CS/pages/1"),
                 ev(Bwui.Text.T("헬스장", "Gym"), 19, 0, 20, 0, home)
             });
         }
