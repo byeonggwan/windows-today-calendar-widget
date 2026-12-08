@@ -16,9 +16,110 @@ namespace TodayCalendar
     }
 
     /// <summary>
-    /// A shorter title for the row: issue keys ("AICMS-818", "(#123)") and the tags the user hid for the
-    /// calendar ("[배포작업]") come out, with the brackets and separators they leave behind. The full title
-    /// stays in the tooltip, and the key is usually on the link chip.
+    /// title-rules.txt in the data folder: what to leave out of every event's title on the row. One rule a
+    /// line: plain text is removed as written (any case), /pattern/ is a regular expression (/pattern/i
+    /// ignores case). Empty lines and lines starting with # are skipped; a broken pattern is skipped too.
+    /// The file is read again whenever it changes.
+    /// </summary>
+    sealed class TitleRules
+    {
+        public readonly string Path;
+        DateTime loadedAt = DateTime.MinValue;
+        List<string> lines = new List<string>();
+        List<Regex> rules = new List<Regex>();
+
+        static readonly string Header = Bwui.Text.T(
+@"# 위젯에서 일정 제목을 보여줄 때 지울 문구. 한 줄에 하나씩.
+#   그냥 쓰면 그 문구를 그대로 지워요 (대소문자 무시):   [배포작업]
+#   /…/ 로 감싸면 정규식이에요:                          /\(\d+\/\d+[^)]*\)$/
+#   /…/i 는 대소문자를 무시하는 정규식이에요.
+# 이슈 키(AICMS-818 같은)는 따로 쓰지 않아도 지워요. 전체 제목은 툴팁에 그대로 나와요.
+# 저장하면 바로 반영돼요.
+",
+@"# Text to leave out of event titles in the widget. One rule a line.
+#   Plain text is removed as written (any case):    [Deploy]
+#   /…/ is a regular expression:                    /\(\d+\/\d+[^)]*\)$/
+#   /…/i is a regular expression that ignores case.
+# Issue keys (like AICMS-818) come out without a rule. The full title stays in the tooltip.
+# Changes apply as soon as you save.
+");
+
+        public TitleRules(string path) { Path = path; }
+
+        public List<Regex> Rules { get { Refresh(); return rules; } }
+
+        void Refresh()
+        {
+            try
+            {
+                var t = System.IO.File.Exists(Path) ? System.IO.File.GetLastWriteTimeUtc(Path) : DateTime.MinValue;
+                if (t == loadedAt) return;
+                loadedAt = t;
+                lines = t == DateTime.MinValue ? new List<string>() : new List<string>(System.IO.File.ReadAllLines(Path));
+            }
+            catch { return; }
+            var list = new List<Regex>();
+            foreach (var raw in lines)
+            {
+                var r = Parse(raw);
+                if (r != null) list.Add(r);
+            }
+            rules = list;
+        }
+
+        static Regex Parse(string raw)
+        {
+            var line = raw.Trim();
+            if (line.Length == 0 || line.StartsWith("#")) return null;
+            try
+            {
+                if (line.Length > 2 && line[0] == '/')
+                {
+                    if (line.EndsWith("/i") && line.Length > 3) return new Regex(line.Substring(1, line.Length - 3), RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(50));
+                    if (line.EndsWith("/")) return new Regex(line.Substring(1, line.Length - 2), RegexOptions.None, TimeSpan.FromMilliseconds(50));
+                }
+                return new Regex(Regex.Escape(line), RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(50));
+            }
+            catch (ArgumentException) { return null; }
+        }
+
+        /// <summary>Whether this exact plain-text rule is in the file ("[배포작업]").</summary>
+        public bool HasText(string text)
+        {
+            Refresh();
+            foreach (var l in lines) if (string.Equals(l.Trim(), text, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        /// <summary>Adds or removes one plain-text rule, keeping the rest of the file as the user wrote it.</summary>
+        public void SetText(string text, bool on)
+        {
+            Refresh();
+            var next = new List<string>(lines);
+            if (next.Count == 0) next.AddRange(Header.TrimEnd().Split(new[] { "\r\n", "\n" }, StringSplitOptions.None));
+            next.RemoveAll(l => string.Equals(l.Trim(), text, StringComparison.OrdinalIgnoreCase));
+            if (on) next.Add(text);
+            Write(next);
+        }
+
+        /// <summary>Creates the file with its explanation if there isn't one, so it can be opened to edit.</summary>
+        public void Ensure()
+        {
+            if (!System.IO.File.Exists(Path)) Write(new List<string>(Header.TrimEnd().Split(new[] { "\r\n", "\n" }, StringSplitOptions.None)));
+        }
+
+        void Write(List<string> next)
+        {
+            try { System.IO.File.WriteAllLines(Path, next.ToArray(), new System.Text.UTF8Encoding(false)); }
+            catch { }
+            loadedAt = DateTime.MinValue;
+        }
+    }
+
+    /// <summary>
+    /// A shorter title for the row: the user's title rules apply first, then issue keys ("AICMS-818",
+    /// "(#123)") come out, with the brackets and separators left behind. The full title stays in the
+    /// tooltip, and the key is usually on the link chip.
     /// </summary>
     static class EventTitles
     {
@@ -48,17 +149,16 @@ namespace TodayCalendar
             return set;
         }
 
-        /// <summary>
-        /// The row's title: without the tags the user hid for this calendar (right-click → Hide tag), and
-        /// without issue keys.
-        /// </summary>
-        public static string Short(string title, IEnumerable<EventLink> links, ICollection<string> hiddenTags = null)
+        public static string Short(string title, IEnumerable<EventLink> links, IEnumerable<Regex> rules = null)
         {
             if (string.IsNullOrEmpty(title)) return title;
             string s = title;
-            if (hiddenTags != null)
-                foreach (var t in hiddenTags)
-                    s = Regex.Replace(s, "\\[\\s*" + Regex.Escape(t) + "\\s*\\]|【\\s*" + Regex.Escape(t) + "\\s*】", " ", RegexOptions.IgnoreCase);
+            if (rules != null)
+                foreach (var r in rules)
+                {
+                    try { s = r.Replace(s, " "); }
+                    catch (RegexMatchTimeoutException) { }
+                }
             s = KeyGroup.Replace(s, " ");
             s = LeadingKey.Replace(s, " ");
             s = TrailingKey.Replace(s, " ");

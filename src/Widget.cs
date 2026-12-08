@@ -102,6 +102,7 @@ namespace TodayCalendar
         }
 
         readonly string accountsPath, clientPath;
+        readonly TitleRules titleRules;
         OAuthClient client;
         List<Account> accounts = new List<Account>();
         readonly Dictionary<DateTime, DayData> days = new Dictionary<DateTime, DayData>();
@@ -130,6 +131,7 @@ namespace TodayCalendar
             var dir = Bwui.App.DataDir(Id);
             accountsPath = System.IO.Path.Combine(dir, "accounts.json");
             clientPath = System.IO.Path.Combine(dir, "oauth-client.json");
+            titleRules = new TitleRules(System.IO.Path.Combine(dir, "title-rules.txt"));
 
             if (Bwui.App.IsSnapshot)
             {
@@ -142,6 +144,8 @@ namespace TodayCalendar
 
             client = BuiltIn ?? OAuthClient.Load(clientPath);
             accounts = AccountStore.Load(accountsPath);
+            MigrateHiddenTags();
+            WatchTitleRules(dir);
             viewDay = Now.Date;
             Render();
 
@@ -197,49 +201,45 @@ namespace TodayCalendar
         protected override bool CanRefresh { get { return true; } }
         protected override void RefreshNow() { Fetch(); }
 
-        // ---------- hidden tags ----------
+        // ---------- title rules ----------
 
-        // settings.txt "hidden_tags": comma-separated <account|calendar>:<tag>, each part URL-escaped.
-        const string HiddenTagsKey = "hidden_tags";
-        string hiddenRaw;
-        Dictionary<string, HashSet<string>> hiddenTags = new Dictionary<string, HashSet<string>>();
-
-        static string CalendarKey(CalEvent e) { return (e.Account ?? "") + "|" + (e.Calendar ?? ""); }
-
-        HashSet<string> HiddenTags(CalEvent e)
+        /// <summary>Opens title-rules.txt in Notepad; the watcher re-renders when it's saved.</summary>
+        void EditTitleRules()
         {
-            var raw = Settings.Get(HiddenTagsKey, "");
-            if (raw != hiddenRaw)
-            {
-                // Parsed again when the file changed (BWHub can reload settings).
-                hiddenRaw = raw;
-                hiddenTags = new Dictionary<string, HashSet<string>>();
-                foreach (var entry in raw.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    int i = entry.IndexOf(':');
-                    if (i <= 0) continue;
-                    string cal = Uri.UnescapeDataString(entry.Substring(0, i)), tag = Uri.UnescapeDataString(entry.Substring(i + 1));
-                    HashSet<string> set;
-                    if (!hiddenTags.TryGetValue(cal, out set)) hiddenTags[cal] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    set.Add(tag);
-                }
-            }
-            HashSet<string> s;
-            return hiddenTags.TryGetValue(CalendarKey(e), out s) ? s : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            titleRules.Ensure();
+            try { Process.Start(new ProcessStartInfo("notepad.exe", "\"" + titleRules.Path + "\"") { UseShellExecute = true }); } catch { }
         }
 
-        void SetTagHidden(CalEvent e, string tag, bool hide)
+        void WatchTitleRules(string dir)
         {
-            HiddenTags(e);
-            string cal = CalendarKey(e);
-            HashSet<string> set;
-            if (!hiddenTags.TryGetValue(cal, out set)) hiddenTags[cal] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (hide) set.Add(tag); else set.Remove(tag);
-            var entries = new List<string>();
-            foreach (var kv in hiddenTags)
-                foreach (var t in kv.Value) entries.Add(Uri.EscapeDataString(kv.Key) + ":" + Uri.EscapeDataString(t));
-            Settings.Set(HiddenTagsKey, string.Join(",", entries.ToArray()));
-            Render();
+            try
+            {
+                var w = new System.IO.FileSystemWatcher(dir, System.IO.Path.GetFileName(titleRules.Path))
+                {
+                    NotifyFilter = System.IO.NotifyFilters.LastWrite | System.IO.NotifyFilters.FileName | System.IO.NotifyFilters.Size
+                };
+                System.IO.FileSystemEventHandler changed = (s, a) => Dispatcher.BeginInvoke(new Action(Render));
+                w.Changed += changed; w.Created += changed; w.Deleted += changed;
+                w.Renamed += (s, a) => Dispatcher.BeginInvoke(new Action(Render));
+                w.EnableRaisingEvents = true;
+                Closed += (s, a) => w.Dispose();
+            }
+            catch { }
+        }
+
+        /// <summary>0.3.0 kept hidden tags per calendar in settings.txt; they become plain-text title rules.</summary>
+        void MigrateHiddenTags()
+        {
+            var raw = Settings.Get("hidden_tags", "");
+            if (raw.Length == 0) return;
+            foreach (var entry in raw.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                int i = entry.IndexOf(':');
+                if (i <= 0) continue;
+                var rule = "[" + Uri.UnescapeDataString(entry.Substring(i + 1)) + "]";
+                if (!titleRules.HasText(rule)) titleRules.SetText(rule, true);
+            }
+            Settings.Set("hidden_tags", "");
         }
 
         // ---------- menu ----------
@@ -256,21 +256,25 @@ namespace TodayCalendar
                     menu.Items.Add(Item(LinkTitle(link), () => Open(link.Url)));
                 }
                 menu.Items.Add(Item(Bwui.Text.T("구글 캘린더에서 일정 열기", "Open event in Google Calendar"), () => OpenEvent(ev)));
-                // The title's [tags], to hide on every event of this calendar (checked = hidden).
+                // The title's [tags], as title rules: checked = left out of every event's title.
                 var tags = EventTitles.Tags(ev.Title);
                 if (tags.Count > 0)
                 {
                     menu.Items.Add(new Separator());
-                    var hidden = HiddenTags(ev);
                     foreach (var t in tags)
                     {
-                        var tag = t;
-                        menu.Items.Add(Check(Bwui.Text.T("[" + tag + "] 숨기기", "Hide [" + tag + "]"), hidden.Contains(tag), on => SetTagHidden(ev, tag, on)));
+                        var rule = "[" + t + "]";
+                        menu.Items.Add(Check(Bwui.Text.T("제목에서 " + rule + " 숨기기", "Hide " + rule + " in titles"), titleRules.HasText(rule), on =>
+                        {
+                            titleRules.SetText(rule, on);
+                            Render();
+                        }));
                     }
                 }
                 menu.Items.Add(new Separator());
             }
             menu.Items.Add(Item(Bwui.Text.T("구글 캘린더 열기", "Open Google Calendar"), OpenDay));
+            menu.Items.Add(Item(Bwui.Text.T("제목 숨김 규칙 편집…", "Edit title rules…"), EditTitleRules));
             menu.Items.Add(new Separator());
             menu.Items.Add(Item(Bwui.Text.T("구글 계정 추가", "Add Google account"), AddAccount));
             foreach (var a in accounts.ToArray())
@@ -690,7 +694,7 @@ namespace TodayCalendar
                 g.Children.Add(dot);
             }
 
-            var title = Ui.Text(EventTitles.Short(e.Title, e.Links, HiddenTags(e)), TextStyle.Body, main);
+            var title = Ui.Text(EventTitles.Short(e.Title, e.Links, titleRules.Rules), TextStyle.Body, main);
             title.TextTrimming = TextTrimming.CharacterEllipsis;
             title.VerticalAlignment = VerticalAlignment.Center;
             title.ToolTip = e.Title + (e.Calendar != null ? "\n" + e.Calendar : "") + "\n" + e.Account;
