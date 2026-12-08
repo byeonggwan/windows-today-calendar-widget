@@ -197,6 +197,51 @@ namespace TodayCalendar
         protected override bool CanRefresh { get { return true; } }
         protected override void RefreshNow() { Fetch(); }
 
+        // ---------- hidden tags ----------
+
+        // settings.txt "hidden_tags": comma-separated <account|calendar>:<tag>, each part URL-escaped.
+        const string HiddenTagsKey = "hidden_tags";
+        string hiddenRaw;
+        Dictionary<string, HashSet<string>> hiddenTags = new Dictionary<string, HashSet<string>>();
+
+        static string CalendarKey(CalEvent e) { return (e.Account ?? "") + "|" + (e.Calendar ?? ""); }
+
+        HashSet<string> HiddenTags(CalEvent e)
+        {
+            var raw = Settings.Get(HiddenTagsKey, "");
+            if (raw != hiddenRaw)
+            {
+                // Parsed again when the file changed (BWHub can reload settings).
+                hiddenRaw = raw;
+                hiddenTags = new Dictionary<string, HashSet<string>>();
+                foreach (var entry in raw.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int i = entry.IndexOf(':');
+                    if (i <= 0) continue;
+                    string cal = Uri.UnescapeDataString(entry.Substring(0, i)), tag = Uri.UnescapeDataString(entry.Substring(i + 1));
+                    HashSet<string> set;
+                    if (!hiddenTags.TryGetValue(cal, out set)) hiddenTags[cal] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    set.Add(tag);
+                }
+            }
+            HashSet<string> s;
+            return hiddenTags.TryGetValue(CalendarKey(e), out s) ? s : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        void SetTagHidden(CalEvent e, string tag, bool hide)
+        {
+            HiddenTags(e);
+            string cal = CalendarKey(e);
+            HashSet<string> set;
+            if (!hiddenTags.TryGetValue(cal, out set)) hiddenTags[cal] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (hide) set.Add(tag); else set.Remove(tag);
+            var entries = new List<string>();
+            foreach (var kv in hiddenTags)
+                foreach (var t in kv.Value) entries.Add(Uri.EscapeDataString(kv.Key) + ":" + Uri.EscapeDataString(t));
+            Settings.Set(HiddenTagsKey, string.Join(",", entries.ToArray()));
+            Render();
+        }
+
         // ---------- menu ----------
 
         protected override void AddMenuItems(ContextMenu menu)
@@ -211,6 +256,18 @@ namespace TodayCalendar
                     menu.Items.Add(Item(LinkTitle(link), () => Open(link.Url)));
                 }
                 menu.Items.Add(Item(Bwui.Text.T("구글 캘린더에서 일정 열기", "Open event in Google Calendar"), () => OpenEvent(ev)));
+                // The title's [tags], to hide on every event of this calendar (checked = hidden).
+                var tags = EventTitles.Tags(ev.Title);
+                if (tags.Count > 0)
+                {
+                    menu.Items.Add(new Separator());
+                    var hidden = HiddenTags(ev);
+                    foreach (var t in tags)
+                    {
+                        var tag = t;
+                        menu.Items.Add(Check(Bwui.Text.T("[" + tag + "] 숨기기", "Hide [" + tag + "]"), hidden.Contains(tag), on => SetTagHidden(ev, tag, on)));
+                    }
+                }
                 menu.Items.Add(new Separator());
             }
             menu.Items.Add(Item(Bwui.Text.T("구글 캘린더 열기", "Open Google Calendar"), OpenDay));
@@ -347,7 +404,6 @@ namespace TodayCalendar
                 var second = Merge(all.FindAll(e => Overlaps(e, day.AddDays(1))));
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    EventTitles.Learn(all);
                     Store(dd, first, err);
                     Store(next, second, err);
                     Render();
@@ -573,7 +629,6 @@ namespace TodayCalendar
         {
             // "Finished", "now" and "next" only make sense for today; on a later day everything is ahead.
             var now = ViewingToday ? Now : DateTime.MinValue;
-            EventTitles.Learn(events);
             var shown = new List<CalEvent>(events);
             // Too many for the size: what's still ahead matters most. Drop finished events first, then
             // all-day ones from the bottom up, then the latest timed ones; one row links to the full day.
@@ -635,7 +690,7 @@ namespace TodayCalendar
                 g.Children.Add(dot);
             }
 
-            var title = Ui.Text(EventTitles.Short(e.Title, e.Links, EventTitles.SharedTags(e)), TextStyle.Body, main);
+            var title = Ui.Text(EventTitles.Short(e.Title, e.Links, HiddenTags(e)), TextStyle.Body, main);
             title.TextTrimming = TextTrimming.CharacterEllipsis;
             title.VerticalAlignment = VerticalAlignment.Center;
             title.ToolTip = e.Title + (e.Calendar != null ? "\n" + e.Calendar : "") + "\n" + e.Account;

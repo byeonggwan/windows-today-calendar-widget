@@ -16,9 +16,9 @@ namespace TodayCalendar
     }
 
     /// <summary>
-    /// A shorter title for the row: issue keys ("AICMS-818", "(#123)") come out, with the brackets and
-    /// separators they leave behind. Other tags ("[운영배포]") stay, since they say what the event is.
-    /// The full title stays in the tooltip, and the key is usually on the link chip.
+    /// A shorter title for the row: issue keys ("AICMS-818", "(#123)") and the tags the user hid for the
+    /// calendar ("[배포작업]") come out, with the brackets and separators they leave behind. The full title
+    /// stays in the tooltip, and the key is usually on the link chip.
     /// </summary>
     static class EventTitles
     {
@@ -48,48 +48,16 @@ namespace TodayCalendar
             return set;
         }
 
-        // Per calendar (account|name): how many distinct events we've seen, and how many carried each tag.
-        // Kept for as long as the widget runs, so a day with one event still knows its calendar's tags.
-        static readonly Dictionary<string, int> eventsSeen = new Dictionary<string, int>();
-        static readonly Dictionary<string, Dictionary<string, int>> tagsSeen = new Dictionary<string, Dictionary<string, int>>();
-        static readonly HashSet<string> seen = new HashSet<string>();
-
-        public static void Learn(IEnumerable<CalEvent> events)
-        {
-            foreach (var e in events)
-            {
-                string k = CalendarKey(e);
-                if (!seen.Add(k + "|" + (e.Uid ?? e.Title) + "|" + e.Start.Ticks)) continue;
-                int n; eventsSeen.TryGetValue(k, out n); eventsSeen[k] = n + 1;
-                Dictionary<string, int> tags;
-                if (!tagsSeen.TryGetValue(k, out tags)) tagsSeen[k] = tags = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                foreach (var t in Tags(e.Title)) { int c; tags.TryGetValue(t, out c); tags[t] = c + 1; }
-            }
-        }
-
         /// <summary>
-        /// Tags most events of the same calendar carry (more than half, once there are at least two): they say
-        /// which calendar it is, not what the event is ("[배포작업]" on a deploy calendar), so the row leaves
-        /// them out. Tags that differ between events ("[완료]" / "[접수]", "[수원대]") stay.
+        /// The row's title: without the tags the user hid for this calendar (right-click → Hide tag), and
+        /// without issue keys.
         /// </summary>
-        public static HashSet<string> SharedTags(CalEvent e)
-        {
-            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            string k = CalendarKey(e);
-            int n; Dictionary<string, int> tags;
-            if (!eventsSeen.TryGetValue(k, out n) || n < 2 || !tagsSeen.TryGetValue(k, out tags)) return set;
-            foreach (var kv in tags) if (kv.Value * 2 > n) set.Add(kv.Key);
-            return set;
-        }
-
-        static string CalendarKey(CalEvent e) { return (e.Account ?? "") + "|" + (e.Calendar ?? ""); }
-
-        public static string Short(string title, IEnumerable<EventLink> links, HashSet<string> sharedTags = null)
+        public static string Short(string title, IEnumerable<EventLink> links, ICollection<string> hiddenTags = null)
         {
             if (string.IsNullOrEmpty(title)) return title;
             string s = title;
-            if (sharedTags != null)
-                foreach (var t in sharedTags)
+            if (hiddenTags != null)
+                foreach (var t in hiddenTags)
                     s = Regex.Replace(s, "\\[\\s*" + Regex.Escape(t) + "\\s*\\]|【\\s*" + Regex.Escape(t) + "\\s*】", " ", RegexOptions.IgnoreCase);
             s = KeyGroup.Replace(s, " ");
             s = LeadingKey.Replace(s, " ");

@@ -19,7 +19,7 @@ Built on [BWUI](https://github.com/byeonggwan/bwui), a small design system for W
 - Links in an event (its video call, location and description) get a chip at the end of the row: one link opens directly (**PR #42**, **AICMS-818**, **Join**), several open a short list. A video call's **Join** stands out from 10 minutes before. Clicking the row itself still opens the event in Google Calendar; right-clicking it lists its links too.
 - Long titles are shortened on the row; the full title is in the tooltip.
   - Issue keys come out: `[AICMS-818]`, `(#123)`, `AICMS-818 /` at either end, and any key the event links to.
-  - So do bracket tags that most events of the same calendar carry, since they name the calendar rather than the event. On a deploy calendar, `[완료] [배포작업] PTTLIW-6473 - [배포][수원대] LX 업데이트` becomes `[완료] [수원대] LX 업데이트`. Tags that differ between events, like status or customer, stay.
+  - Right-click an event to hide any of its `[tags]` on every event of that calendar. On a deploy calendar, hiding `[배포작업]` and `[배포]` turns `[완료] [배포작업] PTTLIW-6473 - [배포][수원대] LX 업데이트` into `[완료] [수원대] LX 업데이트`. Untick it in the same menu to bring it back.
 - With more than one account, a colored dot marks which account each event is from. An event on two calendars or accounts is shown once.
 - Leaves out cancelled events, events you declined, and working-location entries.
 - Read-only access. Each account's sign-in is stored encrypted for your Windows user (DPAPI); nothing is sent anywhere except Google.
@@ -66,7 +66,7 @@ A build without `oauth-client.json` asks for a client file instead (right-click 
 
 | Item | Does |
 |---|---|
-| *(right-clicking an event)* the event's links, Open event in Google Calendar | Listed above the usual items |
+| *(right-clicking an event)* the event's links, Open event in Google Calendar, Hide [tag] | Listed above the usual items; hidden tags are per calendar |
 | Open Google Calendar | Today's day view, in the first account |
 | Add Google account | Signs in another account in the browser (also re-signs an existing one) |
 | Remove account: … | Forgets the account here and revokes the widget's access at Google |
@@ -83,7 +83,7 @@ Data lives in `%LOCALAPPDATA%\TodayCalendar`:
 |---|---|
 | `oauth-client.json` | Only for builds without a built-in client: a copy of the client JSON you chose |
 | `accounts.json` | Each account's email and its refresh token, encrypted with DPAPI for your Windows user |
-| `settings.txt` | Position, size, theme, update settings |
+| `settings.txt` | Position, size, theme, update settings, and the tags you hid per calendar (`hidden_tags`) |
 | `error.log` | Why a refresh failed or came back empty (error codes and calendar counts only, never event details) |
 
 ## Uninstall
