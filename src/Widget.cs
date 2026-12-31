@@ -108,6 +108,7 @@ namespace TodayCalendar
         readonly Dictionary<DateTime, DayData> days = new Dictionary<DateTime, DayData>();
         DateTime viewDay;                     // the day shown; today unless the user moved
         DateTime lastNav = DateTime.MinValue; // UTC of the last ‹ › press
+        bool expanded;                        // true when the user expanded overflow events
         string problem;                       // sign-in and setup problems
         bool signingIn;
         DateTime? snapshotNow;
@@ -154,7 +155,11 @@ namespace TodayCalendar
             tick.Tick += (s, e) =>
             {
                 var today = Now.Date;
-                if (viewDay != today && DateTime.UtcNow - lastNav >= ReturnToToday && !IsMouseOver) viewDay = today;
+                if (viewDay != today && DateTime.UtcNow - lastNav >= ReturnToToday && !IsMouseOver)
+                {
+                    viewDay = today;
+                    expanded = false;
+                }
                 FetchIfDue(today);
                 if (viewDay != today) FetchIfDue(viewDay);
                 Render();
@@ -173,6 +178,7 @@ namespace TodayCalendar
         {
             viewDay = viewDay.AddDays(delta);
             lastNav = DateTime.UtcNow;
+            expanded = false;
             // Keep the cache small: today, the day shown, and its neighbours.
             foreach (var d in new List<DateTime>(days.Keys))
                 if (d != Now.Date && Math.Abs((d - viewDay).TotalDays) > 3) days.Remove(d);
@@ -184,6 +190,7 @@ namespace TodayCalendar
         {
             viewDay = Now.Date;
             lastNav = DateTime.MinValue;
+            expanded = false;
             Render();
             FetchIfDue(viewDay);
         }
@@ -629,38 +636,97 @@ namespace TodayCalendar
 
         int MaxRows { get { return CurrentSize == WidgetSize.Compact ? 4 : CurrentSize == WidgetSize.Wide ? 8 : 6; } }
 
+        int MaxExpandedRows
+        {
+            get
+            {
+                if (Bwui.App.IsSnapshot) return 20;
+                int fit = (int)((SystemParameters.WorkArea.Height - 160) / RowHeight);
+                return Math.Max(MaxRows + 6, Math.Min(24, fit));
+            }
+        }
+
         List<UIElement> Rows(Palette p, Color accent, List<CalEvent> events)
         {
             // "Finished", "now" and "next" only make sense for today; on a later day everything is ahead.
             var now = ViewingToday ? Now : DateTime.MinValue;
-            var shown = new List<CalEvent>(events);
-            // Too many for the size: what's still ahead matters most. Drop finished events first, then
-            // all-day ones from the bottom up, then the latest timed ones; one row links to the full day.
-            int hidden = 0;
-            int room = MaxRows;
-            while (shown.Count > room)
+            var pool = new List<CalEvent>(events);
+            // Too many for the size: drop finished events first so what's still ahead takes priority.
+            while (pool.Count > MaxRows)
             {
-                int i = shown.FindIndex(e => !e.AllDay && e.End <= now);
-                if (i >= 0) { shown.RemoveAt(i); continue; }
-                if (hidden == 0) room = MaxRows - 1;        // make room for the "N more" row
-                if (shown.Count <= room) break;
-                i = shown.FindLastIndex(e => e.AllDay);
-                if (i < 0) i = shown.Count - 1;
-                shown.RemoveAt(i);
-                hidden++;
+                int i = pool.FindIndex(e => !e.AllDay && e.End <= now);
+                if (i < 0) break;
+                pool.RemoveAt(i);
+            }
+
+            if (pool.Count <= MaxRows) expanded = false;
+
+            var shown = new List<CalEvent>(pool);
+            int hidden = 0;
+            if (!expanded)
+            {
+                int room = MaxRows;
+                while (shown.Count > room)
+                {
+                    if (hidden == 0) room = MaxRows - 1;        // make room for the "Show N more" row
+                    if (shown.Count <= room) break;
+                    int i = shown.FindLastIndex(e => e.AllDay);
+                    if (i < 0) i = shown.Count - 1;
+                    shown.RemoveAt(i);
+                    hidden++;
+                }
+            }
+            else
+            {
+                int limit = MaxExpandedRows;
+                while (shown.Count > limit)
+                {
+                    if (hidden == 0) limit = MaxExpandedRows - 1; // make room for the calendar overflow row
+                    if (shown.Count <= limit) break;
+                    int i = shown.FindLastIndex(e => e.AllDay);
+                    if (i < 0) i = shown.Count - 1;
+                    shown.RemoveAt(i);
+                    hidden++;
+                }
             }
 
             bool multi = accounts.Count > 1;
             var next = events.Find(e => !e.AllDay && e.Start > now);
             var rows = new List<UIElement>();
             foreach (var e in shown) rows.Add(EventRow(p, accent, e, now, e == next, multi));
-            if (hidden > 0)
+            if (!expanded && hidden > 0)
             {
-                var more = Ui.Text(Bwui.Text.T("외 " + hidden + "개 · 캘린더에서 보기", hidden + " more · open calendar"), TextStyle.Caption);
-                more.VerticalAlignment = VerticalAlignment.Center;
-                rows.Add(Ui.ListRow(more, RowHeight - 4, Bwui.Text.T("구글 캘린더에서 오늘 일정 모두 보기", "Open today in Google Calendar"), OpenDay));
+                rows.Add(ToggleRow(p, Glyphs.ChevronDown,
+                    Bwui.Text.T("외 " + hidden + "개 더 보기", "Show " + hidden + " more"),
+                    Bwui.Text.T("숨겨진 일정 " + hidden + "개 더 보기", "Show " + hidden + " more events"),
+                    () => { expanded = true; Render(); }));
+            }
+            else if (expanded)
+            {
+                if (hidden > 0)
+                {
+                    var more = Ui.Text(Bwui.Text.T("외 " + hidden + "개 · 캘린더에서 보기", hidden + " more · open calendar"), TextStyle.Caption);
+                    more.VerticalAlignment = VerticalAlignment.Center;
+                    rows.Add(Ui.ListRow(more, RowHeight - 4, Bwui.Text.T("구글 캘린더에서 오늘 일정 모두 보기", "Open today in Google Calendar"), OpenDay));
+                }
+                rows.Add(ToggleRow(p, Glyphs.ChevronUp,
+                    Bwui.Text.T("접기", "Show less"),
+                    Bwui.Text.T("추가 일정 접기", "Show fewer events"),
+                    () => { expanded = false; Render(); }));
             }
             return rows;
+        }
+
+        static UIElement ToggleRow(Palette p, string glyph, string text, string accessibleName, Action onClick)
+        {
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var g = Ui.Glyph(glyph, 11, p.TextTertiary);
+            g.Margin = new Thickness(0, 1, Tokens.Space1, 0);
+            sp.Children.Add(g);
+            var t = Ui.Text(text, TextStyle.Caption);
+            t.VerticalAlignment = VerticalAlignment.Center;
+            sp.Children.Add(t);
+            return Ui.ListRow(sp, RowHeight - 4, accessibleName, onClick);
         }
 
         UIElement EventRow(Palette p, Color accent, CalEvent e, DateTime now, bool isNext, bool multi)
@@ -792,7 +858,7 @@ namespace TodayCalendar
                 e.Links = EventLinks.Find(video, null, description);
                 return e;
             };
-            View.Events = Merge(new List<CalEvent>
+            var sample = new List<CalEvent>
             {
                 new CalEvent { Title = Bwui.Text.T("재택 근무", "Working from home"), Account = work, AllDay = true, Start = today, End = today.AddDays(1) },
                 ev(Bwui.Text.T("주간 스탠드업", "Weekly stand-up"), 9, 30, 10, 0, work),
@@ -803,7 +869,16 @@ namespace TodayCalendar
                 links(ev(Bwui.Text.T("고객사 미팅", "Customer call"), 14, 0, 15, 0, work), null,
                     "Agenda: https://company.atlassian.net/wiki/spaces/CS/pages/1"),
                 ev(Bwui.Text.T("헬스장", "Gym"), 19, 0, 20, 0, home)
-            });
+            };
+            if (Array.IndexOf(args, "many") >= 0)
+            {
+                sample.Add(ev(Bwui.Text.T("디자인 리뷰", "Design review"), 15, 30, 16, 0, work));
+                sample.Add(ev(Bwui.Text.T("아키텍처 논의", "Architecture sync"), 16, 30, 17, 30, work));
+                sample.Add(ev(Bwui.Text.T("QA 체크인", "QA check-in"), 17, 45, 18, 15, work));
+                sample.Add(ev(Bwui.Text.T("저녁 약속", "Dinner"), 20, 30, 22, 0, home));
+            }
+            if (Array.IndexOf(args, "expanded") >= 0) expanded = true;
+            View.Events = Merge(sample);
         }
     }
 }

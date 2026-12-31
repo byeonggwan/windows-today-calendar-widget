@@ -15,7 +15,7 @@ Built on [BWUI](https://github.com/byeonggwan/bwui), a small design system for W
 - Shows the calendars each account has ticked in Google Calendar, so it matches what you see there.
 - All-day events first, then by time. Finished events are dimmed, the current one is bold with its end time, and the next one says how soon it starts.
 - **›** looks ahead a day at a time, with *Tomorrow* / *In 3 days* under the date; **⌂** comes back to today. Left alone for a minute, it goes back to today by itself. Tomorrow is fetched together with today, so the first › shows it at once.
-- The header stays put; the card grows or shrinks downward as the day's events change.
+- The header stays put; the card grows or shrinks downward as the day's events change. On busy days, click **Show N more** at the bottom to expand the card in place and view the rest of the day's events (and **Show less** to collapse it back).
 - Links in an event (its video call, location and description) get a chip at the end of the row: one link opens directly (**PR #42**, **AICMS-818**, **Join**), several open a short list. A video call's **Join** stands out from 10 minutes before. Clicking the row itself still opens the event in Google Calendar; right-clicking it lists its links too.
 - Long titles are shortened on the row; the full title is in the tooltip.
   - Issue keys come out: `[AICMS-818]`, `(#123)`, `AICMS-818 /` at either end, and any key the event links to.
